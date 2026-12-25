@@ -4,14 +4,41 @@ import { computed, onMounted, ref, watch } from "vue";
 const API_BASE = import.meta.env.VITE_API_BASE ?? "";
 
 const selectedTimeClass = ref("all");
-const chartMode = ref("mode"); // "mode" | "day"
+const chartMode = ref("mode"); // "mode" | "day" | "weekday"
 const games = ref([]);
 const total = ref(0);
 const counts = ref({});
 const loading = ref(false);
 const error = ref("");
-const copiedUuid = ref("");
 const hoveredBar = ref(null);
+
+const WEEKDAYS_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const WEEKDAYS_FULL_DE = [
+  "Montag",
+  "Dienstag",
+  "Mittwoch",
+  "Donnerstag",
+  "Freitag",
+  "Samstag",
+  "Sonntag",
+];
+
+function parseUtcDate(dateUtcStr) {
+  if (!dateUtcStr) return null;
+  // Erwartet z. B. "2026-12-25 14:30 UTC"
+  const isoCandidate = dateUtcStr.replace(" UTC", "T00:00:00Z").replace(" ", "T");
+  const datePart = dateUtcStr.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) return null;
+  const d = new Date(`${datePart}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function getWeekdayIndex(dateUtcStr) {
+  const d = parseUtcDate(dateUtcStr);
+  if (!d) return null;
+  // JS getUTCDay(): 0 = Sonntag -> auf 0 = Montag..6 = Sonntag mappen
+  return (d.getUTCDay() + 6) % 7;
+}
 
 const timeClassOptions = computed(() => {
   const knownOrder = ["bullet", "blitz", "rapid", "daily"];
@@ -38,6 +65,7 @@ const modeBars = computed(() => {
   return keys.map((key) => ({
     key,
     label: formatTimeClass(key),
+    fullLabel: formatTimeClass(key),
     value: counts.value[key] ?? 0,
     color: colorForTimeClass(key),
     filterValue: key,
@@ -53,23 +81,82 @@ const dayBars = computed(() => {
 
   return Array.from(map.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([day, value]) => ({
-      key: day,
-      label: day.slice(5), // MM-DD
-      fullLabel: `${day} (UTC)`,
-      value,
-      color: "#2563eb",
-      filterValue: null,
-    }));
+    .map(([day, value]) => {
+      const wdIdx = getWeekdayIndex(day);
+      const wdShort = wdIdx !== null ? WEEKDAYS_DE[wdIdx] : "";
+      const wdFull = wdIdx !== null ? WEEKDAYS_FULL_DE[wdIdx] : "";
+      return {
+        key: day,
+        label: wdShort ? `${day.slice(5)} (${wdShort})` : day.slice(5),
+        fullLabel: wdFull ? `${wdFull}, ${day} (UTC)` : `${day} (UTC)`,
+        value,
+        color: "#2563eb",
+        filterValue: null,
+      };
+    });
 });
 
-const activeBars = computed(() =>
-  chartMode.value === "mode" ? modeBars.value : dayBars.value
-);
+const weekdayBars = computed(() => {
+  const buckets = Array.from({ length: 7 }, (_, i) => ({
+    key: `wd-${i}`,
+    label: WEEKDAYS_DE[i],
+    fullLabel: `${WEEKDAYS_FULL_DE[i]} (UTC)`,
+    value: 0,
+    color: i >= 5 ? "#7c3aed" : "#0f766e",
+    filterValue: null,
+  }));
+
+  for (const game of games.value) {
+    const idx = getWeekdayIndex(game.date_utc);
+    if (idx !== null) {
+      buckets[idx].value += 1;
+    }
+  }
+
+  return buckets;
+});
+
+const activeBars = computed(() => {
+  if (chartMode.value === "mode") return modeBars.value;
+  if (chartMode.value === "weekday") return weekdayBars.value;
+  return dayBars.value;
+});
 
 const maxBarValue = computed(() => {
   const max = Math.max(0, ...activeBars.value.map((b) => b.value));
   return max === 0 ? 1 : max;
+});
+
+const chartLayout = computed(() => {
+  const count = Math.max(activeBars.value.length, 1);
+  const leftPad = 64;
+  const rightPad = 24;
+  const topPad = 36;
+  const bottomPad = 56;
+  const plotHeight = 360;
+  const svgHeight = topPad + plotHeight + bottomPad;
+
+  const slotWidth =
+    chartMode.value === "mode"
+      ? 180
+      : chartMode.value === "weekday"
+        ? 155
+        : 108;
+  const barWidth = Math.min(110, Math.max(32, Math.round(slotWidth * 0.58)));
+  const svgWidth = Math.max(760, leftPad + rightPad + count * slotWidth);
+
+  return {
+    leftPad,
+    rightPad,
+    topPad,
+    bottomPad,
+    plotHeight,
+    baselineY: topPad + plotHeight,
+    slotWidth,
+    barWidth,
+    svgWidth,
+    svgHeight,
+  };
 });
 
 function colorForTimeClass(timeClass) {
@@ -122,18 +209,6 @@ async function fetchGames() {
   }
 }
 
-async function copyUuid(uuid) {
-  try {
-    await navigator.clipboard.writeText(uuid);
-    copiedUuid.value = uuid;
-    setTimeout(() => {
-      if (copiedUuid.value === uuid) copiedUuid.value = "";
-    }, 1500);
-  } catch {
-    // Ignorieren, falls Clipboard nicht verfügbar
-  }
-}
-
 function handleBarClick(bar) {
   if (!bar.filterValue) return;
   selectedTimeClass.value =
@@ -154,7 +229,7 @@ onMounted(() => {
     <header class="header">
       <div>
         <h1>Chess.com Partien</h1>
-        <p class="subtitle">Lokales SQLite-Archiv über FastAPI (`limotaz`)</p>
+        <p class="subtitle">Lokales SQLite-Archiv über FastAPI (limotaz)</p>
       </div>
       <button class="btn" :disabled="loading" @click="fetchGames">
         {{ loading ? "Lade..." : "Neu laden" }}
@@ -178,7 +253,6 @@ onMounted(() => {
       Backend nicht erreichbar oder Fehler: {{ error }}
     </p>
 
-    <!-- Balkendiagramm -->
     <section class="card chart-card">
       <div class="chart-header">
         <div>
@@ -187,7 +261,9 @@ onMounted(() => {
             {{
               chartMode === "mode"
                 ? "Klick auf einen Balken filtert nach Modus."
-                : "Verteilung der aktuell geladenen Partien pro Tag (UTC)."
+                : chartMode === "weekday"
+                  ? "Verteilung der aktuell geladenen Partien nach Wochentag (Mo–So, UTC)."
+                  : "Verteilung der aktuell geladenen Partien pro Tag inkl. Wochentag (UTC)."
             }}
           </p>
         </div>
@@ -198,6 +274,13 @@ onMounted(() => {
             @click="chartMode = 'mode'"
           >
             Nach Modus
+          </button>
+          <button
+            class="seg-btn"
+            :class="{ active: chartMode === 'weekday' }"
+            @click="chartMode = 'weekday'"
+          >
+            Nach Wochentag
           </button>
           <button
             class="seg-btn"
@@ -214,25 +297,54 @@ onMounted(() => {
       </div>
 
       <div v-else class="chart-wrap">
-        <div v-if="hoveredBar" class="tooltip">
-          <strong>{{ hoveredBar.fullLabel || hoveredBar.label }}</strong>:
-          {{ hoveredBar.value }} {{ hoveredBar.value === 1 ? "Partie" : "Partien" }}
+        <div class="tooltip-slot">
+          <div v-if="hoveredBar" class="tooltip">
+            <strong>{{ hoveredBar.fullLabel || hoveredBar.label }}</strong>:
+            {{ hoveredBar.value }}
+            {{ hoveredBar.value === 1 ? "Partie" : "Partien" }}
+          </div>
         </div>
 
         <svg
           class="bar-chart"
-          :viewBox="`0 0 ${Math.max(480, activeBars.length * 90)} 240`"
+          :viewBox="`0 0 ${chartLayout.svgWidth} ${chartLayout.svgHeight}`"
+          :style="{ minWidth: `${Math.min(chartLayout.svgWidth, 1320)}px` }"
           role="img"
           aria-label="Balkendiagramm der Schachpartien"
         >
           <!-- Horizontale Rasterlinien -->
           <g class="grid">
-            <line x1="48" y1="24" x2="100%" y2="24" />
-            <line x1="48" y1="106" x2="100%" y2="106" />
-            <line x1="48" y1="188" x2="100%" y2="188" />
-            <text x="40" y="28" text-anchor="end">{{ maxBarValue }}</text>
-            <text x="40" y="110" text-anchor="end">{{ Math.round(maxBarValue / 2) }}</text>
-            <text x="40" y="192" text-anchor="end">0</text>
+            <line
+              :x1="chartLayout.leftPad"
+              :y1="chartLayout.topPad"
+              :x2="chartLayout.svgWidth - chartLayout.rightPad"
+              :y2="chartLayout.topPad"
+            />
+            <line
+              :x1="chartLayout.leftPad"
+              :y1="chartLayout.topPad + chartLayout.plotHeight * 0.5"
+              :x2="chartLayout.svgWidth - chartLayout.rightPad"
+              :y2="chartLayout.topPad + chartLayout.plotHeight * 0.5"
+            />
+            <line
+              :x1="chartLayout.leftPad"
+              :y1="chartLayout.baselineY"
+              :x2="chartLayout.svgWidth - chartLayout.rightPad"
+              :y2="chartLayout.baselineY"
+            />
+            <text :x="chartLayout.leftPad - 12" :y="chartLayout.topPad + 5" text-anchor="end">
+              {{ maxBarValue }}
+            </text>
+            <text
+              :x="chartLayout.leftPad - 12"
+              :y="chartLayout.topPad + chartLayout.plotHeight * 0.5 + 5"
+              text-anchor="end"
+            >
+              {{ Math.round(maxBarValue / 2) }}
+            </text>
+            <text :x="chartLayout.leftPad - 12" :y="chartLayout.baselineY + 5" text-anchor="end">
+              0
+            </text>
           </g>
 
           <!-- Balken -->
@@ -246,31 +358,52 @@ onMounted(() => {
             @click="handleBarClick(bar)"
           >
             <rect
-              :x="68 + idx * 88"
-              :y="188 - (bar.value / maxBarValue) * 164"
-              width="52"
-              :height="Math.max(2, (bar.value / maxBarValue) * 164)"
-              rx="6"
+              :x="
+                chartLayout.leftPad +
+                idx * chartLayout.slotWidth +
+                (chartLayout.slotWidth - chartLayout.barWidth) / 2
+              "
+              :y="
+                chartLayout.baselineY -
+                (bar.value / maxBarValue) * chartLayout.plotHeight
+              "
+              :width="chartLayout.barWidth"
+              :height="
+                Math.max(4, (bar.value / maxBarValue) * chartLayout.plotHeight)
+              "
+              rx="10"
               :fill="bar.color"
               :opacity="
                 selectedTimeClass === 'all' ||
                 !bar.filterValue ||
                 selectedTimeClass === bar.filterValue
                   ? 1
-                  : 0.35
+                  : 0.32
               "
             />
             <text
-              :x="94 + idx * 88"
-              :y="182 - (bar.value / maxBarValue) * 164"
+              :x="
+                chartLayout.leftPad +
+                idx * chartLayout.slotWidth +
+                chartLayout.slotWidth / 2
+              "
+              :y="
+                chartLayout.baselineY -
+                (bar.value / maxBarValue) * chartLayout.plotHeight -
+                10
+              "
               text-anchor="middle"
               class="bar-value"
             >
               {{ bar.value }}
             </text>
             <text
-              :x="94 + idx * 88"
-              y="214"
+              :x="
+                chartLayout.leftPad +
+                idx * chartLayout.slotWidth +
+                chartLayout.slotWidth / 2
+              "
+              :y="chartLayout.baselineY + 28"
               text-anchor="middle"
               class="bar-label"
             >
@@ -280,51 +413,14 @@ onMounted(() => {
         </svg>
       </div>
     </section>
-
-    <!-- Tabelle -->
-    <section class="card">
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Datum (UTC)</th>
-              <th>Modus</th>
-              <th>UUID</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-if="loading && games.length === 0">
-              <td colspan="3" class="empty">Partien werden geladen…</td>
-            </tr>
-            <tr v-else-if="games.length === 0">
-              <td colspan="3" class="empty">Keine Partien für diesen Filter gefunden.</td>
-            </tr>
-            <tr v-for="game in games" :key="game.uuid">
-              <td class="nowrap">{{ game.date_utc }}</td>
-              <td>
-                <span class="pill" :class="`pill--${game.time_class}`">
-                  {{ formatTimeClass(game.time_class) }}
-                </span>
-              </td>
-              <td class="uuid-cell">
-                <code>{{ game.uuid }}</code>
-                <button class="btn-small" @click="copyUuid(game.uuid)">
-                  {{ copiedUuid === game.uuid ? "Kopiert" : "Kopieren" }}
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
   </main>
 </template>
 
 <style scoped>
 .page {
-  max-width: 960px;
+  max-width: 1320px;
   margin: 2rem auto;
-  padding: 0 1rem;
+  padding: 0 1.5rem;
   font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   color: #111827;
 }
@@ -339,38 +435,38 @@ onMounted(() => {
 
 h1 {
   margin: 0;
-  font-size: 1.6rem;
+  font-size: 1.8rem;
 }
 
 h2 {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: 1.25rem;
 }
 
 .subtitle,
 .chart-hint {
   margin: 0.25rem 0 0;
   color: #6b7280;
-  font-size: 0.9rem;
+  font-size: 0.95rem;
 }
 
 .filters {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  margin-bottom: 1rem;
+  margin-bottom: 1.25rem;
 }
 
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.45rem 0.8rem;
+  padding: 0.5rem 0.9rem;
   border: 1px solid #d1d5db;
   border-radius: 999px;
   background: #fff;
   cursor: pointer;
-  font-size: 0.9rem;
+  font-size: 0.92rem;
 }
 
 .chip.active {
@@ -380,8 +476,8 @@ h2 {
 }
 
 .badge {
-  font-size: 0.78rem;
-  padding: 0.1rem 0.45rem;
+  font-size: 0.8rem;
+  padding: 0.1rem 0.5rem;
   border-radius: 999px;
   background: rgba(107, 114, 128, 0.16);
 }
@@ -392,14 +488,12 @@ h2 {
 
 .card {
   border: 1px solid #e5e7eb;
-  border-radius: 12px;
-  overflow: hidden;
+  border-radius: 14px;
   background: #fff;
-  margin-bottom: 1rem;
 }
 
 .chart-card {
-  padding: 1rem 1.25rem;
+  padding: 1.5rem 1.75rem;
 }
 
 .chart-header {
@@ -422,8 +516,8 @@ h2 {
   border: 0;
   background: #fff;
   color: #374151;
-  padding: 0.4rem 0.75rem;
-  font-size: 0.85rem;
+  padding: 0.45rem 0.85rem;
+  font-size: 0.88rem;
   cursor: pointer;
 }
 
@@ -433,35 +527,40 @@ h2 {
 }
 
 .chart-wrap {
-  position: relative;
+  width: 100%;
   overflow-x: auto;
+}
+
+.tooltip-slot {
+  min-height: 2.1rem;
+  display: flex;
+  align-items: center;
+  margin-bottom: 0.25rem;
 }
 
 .tooltip {
   display: inline-block;
-  margin-bottom: 0.5rem;
-  padding: 0.3rem 0.65rem;
-  border-radius: 6px;
+  padding: 0.35rem 0.75rem;
+  border-radius: 8px;
   background: #111827;
   color: #fff;
-  font-size: 0.82rem;
+  font-size: 0.88rem;
 }
 
 .bar-chart {
   width: 100%;
-  min-width: 420px;
-  height: 240px;
+  height: 452px;
   display: block;
 }
 
 .grid line {
   stroke: #e5e7eb;
-  stroke-dasharray: 4 4;
+  stroke-dasharray: 5 5;
 }
 
 .grid text {
   fill: #6b7280;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .bar-group.clickable {
@@ -469,108 +568,28 @@ h2 {
 }
 
 .bar-group rect {
-  transition: opacity 0.15s ease, transform 0.15s ease;
+  transition: opacity 0.15s ease;
 }
 
 .bar-value {
   fill: #111827;
-  font-size: 12px;
+  font-size: 15px;
   font-weight: 700;
 }
 
 .bar-label {
   fill: #374151;
-  font-size: 12px;
+  font-size: 14px;
 }
 
-.table-wrap {
-  overflow-x: auto;
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-th,
-td {
-  text-align: left;
-  padding: 0.75rem 1rem;
-  border-bottom: 1px solid #f3f4f6;
-}
-
-th {
-  background: #f9fafb;
-  font-size: 0.82rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: #4b5563;
-}
-
-.nowrap {
-  white-space: nowrap;
-}
-
-.pill {
-  display: inline-block;
-  padding: 0.2rem 0.55rem;
-  border-radius: 6px;
-  font-size: 0.82rem;
-  font-weight: 600;
-  background: #e5e7eb;
-  color: #1f2937;
-}
-
-.pill--bullet {
-  background: #fee2e2;
-  color: #991b1b;
-}
-
-.pill--blitz {
-  background: #fef3c7;
-  color: #92400e;
-}
-
-.pill--rapid {
-  background: #dcfce7;
-  color: #166534;
-}
-
-.pill--daily {
-  background: #dbeafe;
-  color: #1e40af;
-}
-
-.uuid-cell {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-code {
-  font-size: 0.83rem;
-  word-break: break-all;
-}
-
-.btn,
-.btn-small {
+.btn {
   border: 1px solid #d1d5db;
   background: #fff;
   color: #111827;
   border-radius: 8px;
-  cursor: pointer;
-}
-
-.btn {
-  padding: 0.55rem 0.95rem;
+  padding: 0.6rem 1rem;
   font-weight: 600;
-}
-
-.btn-small {
-  padding: 0.25rem 0.55rem;
-  font-size: 0.78rem;
-  flex-shrink: 0;
+  cursor: pointer;
 }
 
 .btn:disabled {
@@ -579,7 +598,7 @@ code {
 }
 
 .error {
-  padding: 0.75rem 1rem;
+  padding: 0.85rem 1rem;
   border-radius: 8px;
   background: #fef2f2;
   color: #991b1b;
@@ -589,6 +608,6 @@ code {
 .empty {
   text-align: center;
   color: #6b7280;
-  padding: 2rem 1rem;
+  padding: 3rem 1rem;
 }
 </style>
