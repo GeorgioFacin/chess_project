@@ -1,0 +1,22 @@
+# Ignore everything
+/*
+
+# Un-ignore the .gitignore file itself (optional)
+!.gitignore
+
+# Un-ignore each parent folder step-by-step
+!frontend/
+frontend/*
+
+!frontend/src/
+frontend/src/*
+
+# Finally, un-ignore the target file
+!frontend/src/App.vue
+
+
+!backend/
+backend/*
+
+!backend/main.py
+
