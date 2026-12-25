@@ -4,7 +4,7 @@ import { computed, onMounted, ref, watch } from "vue";
 const API_BASE = import.meta.env.VITE_API_BASE ?? "";
 
 const selectedTimeClass = ref("all");
-const chartMode = ref("mode"); // "mode" | "day" | "weekday"
+const chartMode = ref("day"); // "weekday" | "day"
 const games = ref([]);
 const total = ref(0);
 const counts = ref({});
@@ -25,8 +25,6 @@ const WEEKDAYS_FULL_DE = [
 
 function parseUtcDate(dateUtcStr) {
   if (!dateUtcStr) return null;
-  // Erwartet z. B. "2026-12-25 14:30 UTC"
-  const isoCandidate = dateUtcStr.replace(" UTC", "T00:00:00Z").replace(" ", "T");
   const datePart = dateUtcStr.slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) return null;
   const d = new Date(`${datePart}T00:00:00Z`);
@@ -36,7 +34,6 @@ function parseUtcDate(dateUtcStr) {
 function getWeekdayIndex(dateUtcStr) {
   const d = parseUtcDate(dateUtcStr);
   if (!d) return null;
-  // JS getUTCDay(): 0 = Sonntag -> auf 0 = Montag..6 = Sonntag mappen
   return (d.getUTCDay() + 6) % 7;
 }
 
@@ -54,22 +51,6 @@ const timeClassOptions = computed(() => {
       count: counts.value[key] ?? 0,
     })),
   ];
-});
-
-const modeBars = computed(() => {
-  const knownOrder = ["bullet", "blitz", "rapid", "daily"];
-  const keys = Array.from(
-    new Set([...knownOrder, ...Object.keys(counts.value || {})])
-  );
-
-  return keys.map((key) => ({
-    key,
-    label: formatTimeClass(key),
-    fullLabel: formatTimeClass(key),
-    value: counts.value[key] ?? 0,
-    color: colorForTimeClass(key),
-    filterValue: key,
-  }));
 });
 
 const dayBars = computed(() => {
@@ -91,7 +72,6 @@ const dayBars = computed(() => {
         fullLabel: wdFull ? `${wdFull}, ${day} (UTC)` : `${day} (UTC)`,
         value,
         color: "#2563eb",
-        filterValue: null,
       };
     });
 });
@@ -103,7 +83,6 @@ const weekdayBars = computed(() => {
     fullLabel: `${WEEKDAYS_FULL_DE[i]} (UTC)`,
     value: 0,
     color: i >= 5 ? "#7c3aed" : "#0f766e",
-    filterValue: null,
   }));
 
   for (const game of games.value) {
@@ -116,11 +95,9 @@ const weekdayBars = computed(() => {
   return buckets;
 });
 
-const activeBars = computed(() => {
-  if (chartMode.value === "mode") return modeBars.value;
-  if (chartMode.value === "weekday") return weekdayBars.value;
-  return dayBars.value;
-});
+const activeBars = computed(() =>
+  chartMode.value === "weekday" ? weekdayBars.value : dayBars.value
+);
 
 const maxBarValue = computed(() => {
   const max = Math.max(0, ...activeBars.value.map((b) => b.value));
@@ -136,12 +113,7 @@ const chartLayout = computed(() => {
   const plotHeight = 360;
   const svgHeight = topPad + plotHeight + bottomPad;
 
-  const slotWidth =
-    chartMode.value === "mode"
-      ? 180
-      : chartMode.value === "weekday"
-        ? 155
-        : 108;
+  const slotWidth = chartMode.value === "weekday" ? 155 : 108;
   const barWidth = Math.min(110, Math.max(32, Math.round(slotWidth * 0.58)));
   const svgWidth = Math.max(760, leftPad + rightPad + count * slotWidth);
 
@@ -158,21 +130,6 @@ const chartLayout = computed(() => {
     svgHeight,
   };
 });
-
-function colorForTimeClass(timeClass) {
-  switch (timeClass) {
-    case "bullet":
-      return "#dc2626";
-    case "blitz":
-      return "#d97706";
-    case "rapid":
-      return "#16a34a";
-    case "daily":
-      return "#2563eb";
-    default:
-      return "#6b7280";
-  }
-}
 
 function formatTimeClass(value) {
   if (!value) return "Unbekannt";
@@ -207,12 +164,6 @@ async function fetchGames() {
   } finally {
     loading.value = false;
   }
-}
-
-function handleBarClick(bar) {
-  if (!bar.filterValue) return;
-  selectedTimeClass.value =
-    selectedTimeClass.value === bar.filterValue ? "all" : bar.filterValue;
 }
 
 watch(selectedTimeClass, () => {
@@ -259,22 +210,13 @@ onMounted(() => {
           <h2>Balkendiagramm</h2>
           <p class="chart-hint">
             {{
-              chartMode === "mode"
-                ? "Klick auf einen Balken filtert nach Modus."
-                : chartMode === "weekday"
-                  ? "Verteilung der aktuell geladenen Partien nach Wochentag (Mo–So, UTC)."
-                  : "Verteilung der aktuell geladenen Partien pro Tag inkl. Wochentag (UTC)."
+              chartMode === "weekday"
+                ? "Verteilung der aktuell geladenen Partien nach Wochentag (Mo–So, UTC)."
+                : "Verteilung der aktuell geladenen Partien pro Tag inkl. Wochentag (UTC)."
             }}
           </p>
         </div>
         <div class="segmented" role="group" aria-label="Diagrammansicht">
-          <button
-            class="seg-btn"
-            :class="{ active: chartMode === 'mode' }"
-            @click="chartMode = 'mode'"
-          >
-            Nach Modus
-          </button>
           <button
             class="seg-btn"
             :class="{ active: chartMode === 'weekday' }"
@@ -352,10 +294,8 @@ onMounted(() => {
             v-for="(bar, idx) in activeBars"
             :key="bar.key"
             class="bar-group"
-            :class="{ clickable: Boolean(bar.filterValue) }"
             @mouseenter="hoveredBar = bar"
             @mouseleave="hoveredBar = null"
-            @click="handleBarClick(bar)"
           >
             <rect
               :x="
@@ -373,13 +313,6 @@ onMounted(() => {
               "
               rx="10"
               :fill="bar.color"
-              :opacity="
-                selectedTimeClass === 'all' ||
-                !bar.filterValue ||
-                selectedTimeClass === bar.filterValue
-                  ? 1
-                  : 0.32
-              "
             />
             <text
               :x="
@@ -561,10 +494,6 @@ h2 {
 .grid text {
   fill: #6b7280;
   font-size: 14px;
-}
-
-.bar-group.clickable {
-  cursor: pointer;
 }
 
 .bar-group rect {
