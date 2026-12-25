@@ -8,11 +8,16 @@
 !frontend/
 frontend/*
 
+!frontend/index.html
+!frontend/package.json
+!frontend/vite.config.js
+
 !frontend/src/
 frontend/src/*
 
 # Finally, un-ignore the target file
 !frontend/src/App.vue
+!frontend/src/main.js
 
 
 !backend/
