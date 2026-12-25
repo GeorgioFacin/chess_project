@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from "vue";
 
-const API_BASE = "http://localhost:8000";
+const API_BASE = "";
 
 const selectedTimeClass = ref("all");
 const games = ref([]);
