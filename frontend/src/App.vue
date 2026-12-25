@@ -3,13 +3,20 @@ import { computed, onMounted, ref, watch } from "vue";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "";
 
+const username = ref("limotaz");
+const activeUsername = ref("limotaz");
+const year = ref(2026);
+const month = ref(12);
+
 const selectedTimeClass = ref("all");
-const chartMode = ref("day"); // "weekday" | "day"
+const chartMode = ref("day"); // "day" | "weekday"
 const games = ref([]);
 const total = ref(0);
 const counts = ref({});
 const loading = ref(false);
+const syncing = ref(false);
 const error = ref("");
+const statusMessage = ref("");
 const hoveredBar = ref(null);
 
 const WEEKDAYS_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
@@ -136,42 +143,76 @@ function formatTimeClass(value) {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-async function fetchGames() {
+async function fetchGames(shouldSync = false) {
+  const cleanedUser = username.value.trim().toLowerCase();
+  if (!cleanedUser) {
+    error.value = "Bitte einen gültigen Chess.com-Benutzernamen eingeben.";
+    return;
+  }
+
   loading.value = true;
+  if (shouldSync) syncing.value = true;
   error.value = "";
+  statusMessage.value = "";
 
   try {
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({
+      username: cleanedUser,
+    });
+
     if (selectedTimeClass.value && selectedTimeClass.value !== "all") {
       params.set("time_class", selectedTimeClass.value);
     }
 
-    const query = params.toString();
-    const url = `${API_BASE}/api/games${query ? `?${query}` : ""}`;
+    if (shouldSync) {
+      params.set("sync", "true");
+      params.set("year", String(year.value));
+      params.set("month", String(month.value));
+    }
+
+    const url = `${API_BASE}/api/games?${params.toString()}`;
     const res = await fetch(url);
 
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      let detail = `${res.status}: ${res.statusText}`;
+      try {
+        const errBody = await res.json();
+        if (errBody?.detail) detail = errBody.detail;
+      } catch {
+        // Fallback auf HTTP-Status
+      }
+      throw new Error(detail);
     }
 
     const data = await res.json();
+    activeUsername.value = data.username ?? cleanedUser;
     total.value = data.total ?? 0;
     counts.value = data.counts ?? {};
     games.value = Array.isArray(data.games) ? data.games : [];
+
+    if (shouldSync) {
+      statusMessage.value = `Synchronisiert für "${activeUsername.value}" (${year.value}-${String(month.value).padStart(2, "0")}).`;
+    }
   } catch (err) {
     error.value =
       err instanceof Error ? err.message : "Fehler beim Laden der Partien.";
   } finally {
     loading.value = false;
+    syncing.value = false;
   }
 }
 
+function handleUserSubmit() {
+  selectedTimeClass.value = "all";
+  fetchGames(true);
+}
+
 watch(selectedTimeClass, () => {
-  fetchGames();
+  fetchGames(false);
 });
 
 onMounted(() => {
-  fetchGames();
+  fetchGames(false);
 });
 </script>
 
@@ -180,12 +221,55 @@ onMounted(() => {
     <header class="header">
       <div>
         <h1>Chess.com Partien</h1>
-        <p class="subtitle">Lokales SQLite-Archiv über FastAPI (limotaz)</p>
+        <p class="subtitle">
+          Lokales SQLite-Archiv über FastAPI ({{ activeUsername }})
+        </p>
       </div>
-      <button class="btn" :disabled="loading" @click="fetchGames">
-        {{ loading ? "Lade..." : "Neu laden" }}
+      <button class="btn" :disabled="loading" @click="fetchGames(false)">
+        {{ loading && !syncing ? "Lade..." : "Neu laden" }}
       </button>
     </header>
+
+    <!-- Benutzer- & Zeitraum-Abfrage -->
+    <form class="query-bar" @submit.prevent="handleUserSubmit">
+      <label class="field field--user">
+        <span>Benutzername</span>
+        <input
+          v-model="username"
+          type="text"
+          placeholder="z. B. limotaz"
+          required
+        />
+      </label>
+
+      <label class="field field--num">
+        <span>Jahr</span>
+        <input
+          v-model.number="year"
+          type="number"
+          min="2007"
+          max="2100"
+          required
+        />
+      </label>
+
+      <label class="field field--num">
+        <span>Monat</span>
+        <input
+          v-model.number="month"
+          type="number"
+          min="1"
+          max="12"
+          required
+        />
+      </label>
+
+      <button class="btn btn--primary" type="submit" :disabled="loading">
+        {{ syncing ? "Synchronisiere..." : "Laden & Sync" }}
+      </button>
+    </form>
+
+    <p v-if="statusMessage" class="status">{{ statusMessage }}</p>
 
     <section class="filters" aria-label="Filter nach Zeitkontrolle">
       <button
@@ -235,7 +319,7 @@ onMounted(() => {
       </div>
 
       <div v-if="activeBars.length === 0" class="empty">
-        Keine Daten für das Diagramm vorhanden.
+        Keine Daten für "{{ activeUsername }}" vorhanden. Klicke auf „Laden & Sync“, um Partien von Chess.com zu laden.
       </div>
 
       <div v-else class="chart-wrap">
@@ -274,7 +358,11 @@ onMounted(() => {
               :x2="chartLayout.svgWidth - chartLayout.rightPad"
               :y2="chartLayout.baselineY"
             />
-            <text :x="chartLayout.leftPad - 12" :y="chartLayout.topPad + 5" text-anchor="end">
+            <text
+              :x="chartLayout.leftPad - 12"
+              :y="chartLayout.topPad + 5"
+              text-anchor="end"
+            >
               {{ maxBarValue }}
             </text>
             <text
@@ -284,7 +372,11 @@ onMounted(() => {
             >
               {{ Math.round(maxBarValue / 2) }}
             </text>
-            <text :x="chartLayout.leftPad - 12" :y="chartLayout.baselineY + 5" text-anchor="end">
+            <text
+              :x="chartLayout.leftPad - 12"
+              :y="chartLayout.baselineY + 5"
+              text-anchor="end"
+            >
               0
             </text>
           </g>
@@ -381,6 +473,53 @@ h2 {
   margin: 0.25rem 0 0;
   color: #6b7280;
   font-size: 0.95rem;
+}
+
+.query-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #f9fafb;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: #374151;
+}
+
+.field--user {
+  flex: 1 1 220px;
+}
+
+.field--num {
+  width: 110px;
+}
+
+.field input {
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  font-size: 0.95rem;
+  background: #fff;
+  color: #111827;
+}
+
+.status {
+  margin: 0 0 1rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 8px;
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+  font-size: 0.9rem;
 }
 
 .filters {
@@ -519,6 +658,12 @@ h2 {
   padding: 0.6rem 1rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+.btn--primary {
+  background: #111827;
+  border-color: #111827;
+  color: #fff;
 }
 
 .btn:disabled {
